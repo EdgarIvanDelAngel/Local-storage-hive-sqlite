@@ -1,25 +1,54 @@
-/// Modelo de dominio enriquecido (Modelo Gordo) para la sesión del docente.
-///
-/// Contiene las reglas de validación de credenciales, derivación de nombre del docente
-/// y estado de sesión para el inicio de sesión simulado.
+import 'user_profile.dart';
+
+/// Modelo de dominio enriquecido para la sesión persistente del docente.
 class TeacherSession {
+  final String userId;
   final String email;
   final String teacherName;
+  final String role;
+  final DateTime startedAt;
+  final DateTime createdAt;
+  final DateTime lastAccessAt;
   final bool isAuthenticated;
 
-  TeacherSession._({
+  TeacherSession({
+    required this.userId,
     required this.email,
     required this.teacherName,
-    required this.isAuthenticated,
-  });
+    this.role = 'Docente',
+    DateTime? startedAt,
+    DateTime? createdAt,
+    DateTime? lastAccessAt,
+    this.isAuthenticated = true,
+  })  : startedAt = startedAt ?? DateTime.now(),
+        createdAt = createdAt ?? DateTime.now(),
+        lastAccessAt = lastAccessAt ?? DateTime.now();
 
-  /// Valida las credenciales e instancia una sesión de docente válida.
-  ///
-  /// Lanza [FormatException] si los datos no cumplen las reglas del dominio.
+  /// Crea una sesión a partir de un [UserProfile] autenticado.
+  factory TeacherSession.fromUserProfile(
+    UserProfile user, {
+    DateTime? startedAt,
+  }) {
+    final now = startedAt ?? DateTime.now();
+    return TeacherSession(
+      userId: user.id,
+      email: user.email,
+      teacherName: user.name,
+      role: user.role,
+      startedAt: now,
+      createdAt: user.createdAt,
+      lastAccessAt: user.lastAccessAt ?? now,
+      isAuthenticated: true,
+    );
+  }
+
+  /// Valida el formato de las credenciales de acceso.
   factory TeacherSession.authenticate({
     required String email,
     required String password,
     String? customName,
+    String userId = 'usr_docente_01',
+    String role = 'Docente',
   }) {
     final normalizedEmail = email.trim();
     final normalizedPassword = password.trim();
@@ -38,14 +67,19 @@ class TeacherSession {
         ? customName.trim()
         : deriveTeacherName(normalizedEmail);
 
-    return TeacherSession._(
+    final now = DateTime.now();
+    return TeacherSession(
+      userId: userId,
       email: normalizedEmail,
       teacherName: resolvedName,
+      role: role,
+      startedAt: now,
+      createdAt: now,
+      lastAccessAt: now,
       isAuthenticated: true,
     );
   }
 
-  /// Verifica si una cadena cumple con un formato básico de correo electrónico.
   static bool isValidEmail(String email) {
     final trimmed = email.trim();
     final atIndex = trimmed.indexOf('@');
@@ -56,12 +90,9 @@ class TeacherSession {
     return domainPart.contains('.') && !domainPart.endsWith('.');
   }
 
-  /// Deriva un nombre legible del docente a partir de su correo electrónico.
   static String deriveTeacherName(String email) {
     final localPart = email.split('@').first.trim();
-    if (localPart.isEmpty) {
-      return 'Docente Titular';
-    }
+    if (localPart.isEmpty) return 'Docente Titular';
     if (localPart.toLowerCase() == 'profesor') {
       return 'Prof. Titular Académico';
     }
@@ -77,10 +108,53 @@ class TeacherSession {
     return parts.isEmpty ? 'Docente Titular' : 'Prof. ${parts.join(' ')}';
   }
 
-  /// Etiqueta formateada para el encabezado de las vistas.
-  String get displayHeader => 'Docente: $email';
+  TeacherSession copyWith({
+    String? teacherName,
+    DateTime? lastAccessAt,
+  }) {
+    return TeacherSession(
+      userId: userId,
+      email: email,
+      teacherName: teacherName ?? this.teacherName,
+      role: role,
+      startedAt: startedAt,
+      createdAt: createdAt,
+      lastAccessAt: lastAccessAt ?? this.lastAccessAt,
+      isAuthenticated: isAuthenticated,
+    );
+  }
 
-  /// Etiqueta del estado de la sesión actual.
+  Map<String, dynamic> toMap() => <String, dynamic>{
+        'userId': userId,
+        'email': email,
+        'teacherName': teacherName,
+        'role': role,
+        'startedAt': startedAt.toIso8601String(),
+        'createdAt': createdAt.toIso8601String(),
+        'lastAccessAt': lastAccessAt.toIso8601String(),
+        'isAuthenticated': isAuthenticated,
+      };
+
+  factory TeacherSession.fromMap(Map<dynamic, dynamic> map) {
+    return TeacherSession(
+      userId: (map['userId'] ?? 'usr_docente_01').toString(),
+      email: map['email'].toString(),
+      teacherName: map['teacherName'].toString(),
+      role: (map['role'] ?? 'Docente').toString(),
+      startedAt: DateTime.parse(
+        (map['startedAt'] ?? DateTime.now().toIso8601String()).toString(),
+      ),
+      createdAt: DateTime.parse(
+        (map['createdAt'] ?? DateTime.now().toIso8601String()).toString(),
+      ),
+      lastAccessAt: DateTime.parse(
+        (map['lastAccessAt'] ?? DateTime.now().toIso8601String()).toString(),
+      ),
+      isAuthenticated: map['isAuthenticated'] as bool? ?? true,
+    );
+  }
+
+  String get displayHeader => 'Docente: $email';
   String get sessionStatusLabel =>
       isAuthenticated ? 'Sesión activa' : 'Sesión cerrada';
 }

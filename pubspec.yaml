@@ -1,5 +1,5 @@
 name: pantallas_navegacion
-description: "Binding, Middleware y Routes"
+description: "Streams, Observables, Módulos y Almacenamiento Local"
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -10,6 +10,15 @@ dependencies:
   flutter:
     sdk: flutter
   get: ^4.6.6
+  hive: ^2.2.3
+  hive_flutter: ^1.1.0
+  sqflite: ^2.3.3
+  sqflite_common_ffi: ^2.3.3
+  sqlite3: ^2.4.7
+  path: ^1.9.0
+  path_provider: ^2.1.4
+  crypto: ^3.0.5
+  package_info_plus: ^8.0.2
 
 dev_dependencies:
   flutter_test:

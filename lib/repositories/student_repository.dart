@@ -1,114 +1,226 @@
+import '../core/date_utils_helper.dart';
+import '../data/providers/academic_database_provider.dart';
+import '../data/providers/hive_storage_provider.dart';
+import '../models/attendance_record.dart';
+import '../models/attendance_summary.dart';
 import '../models/student.dart';
 
-/// Contrato del repositorio de estudiantes.
-///
-/// Abstrae el origen y almacenamiento temporal de los datos de asistencia.
-abstract class StudentRepository {
-  /// Consulta la lista de estudiantes.
-  ///
-  /// Si [forceError] es `true`, simula un fallo en la fuente de datos.
-  Future<List<Student>> getStudents({bool forceError = false});
+/// Metadatos del estado actual de la caché de Hive.
+class CacheStatusInfo {
+  final bool isValid;
+  final DateTime? lastUpdatedAt;
+  final int ttlMinutes;
+  final String lastDataSource;
+  final String databaseEngine;
 
-  /// Obtiene el detalle de un estudiante por su [id].
-  Student? getStudentById(String id);
-
-  /// Actualiza y guarda temporalmente el estado de asistencia de un estudiante.
-  Student updateAttendance(String studentId, bool isPresent);
-
-  /// Actualiza y guarda temporalmente el estado de asistencia de todos los estudiantes.
-  List<Student> updateAllAttendance(bool isPresent);
-
-  /// Recupera la lista actual con todos los cambios guardados temporalmente.
-  List<Student> getTemporaryChanges();
-
-  /// Recupera el mapa de cambios temporales por identificador de estudiante.
-  Map<String, bool> getTemporaryAttendanceSnapshot();
+  const CacheStatusInfo({
+    required this.isValid,
+    required this.lastUpdatedAt,
+    required this.ttlMinutes,
+    required this.lastDataSource,
+    required this.databaseEngine,
+  });
 }
 
-/// Implementación en memoria del repositorio de estudiantes.
-///
-/// Conserva el almacenamiento temporal durante el ciclo de vida de la aplicación
-/// sin utilizar bases de datos externas, Hive ni SQLite.
-class InMemoryStudentRepository implements StudentRepository {
-  final Duration simulatedDelay;
-  final List<Student> _students;
-  final Map<String, bool> _temporaryChanges = <String, bool>{};
+/// Contrato del repositorio académico (SQLite como fuente principal + Caché Hive).
+abstract class StudentRepository {
+  String get databaseEngineName;
+  String get lastDataSource;
 
-  InMemoryStudentRepository({
-    this.simulatedDelay = const Duration(milliseconds: 700),
-    List<Student>? initialStudents,
-  }) : _students = (initialStudents ?? _defaultStudents())
-            .map((student) => student.copyWith())
-            .toList();
+  Future<List<Student>> getStudents({
+    bool forceRefresh = false,
+    bool forceError = false,
+    String? date,
+  });
 
-  static List<Student> _defaultStudents() => <Student>[
-        Student(id: '1', name: 'Ana García', isPresent: true),
-        Student(id: '2', name: 'Carlos López', isPresent: false),
-        Student(id: '3', name: 'María Rodríguez', isPresent: true),
-        Student(id: '4', name: 'Juan Martínez', isPresent: false),
-        Student(id: '5', name: 'Sofía Hernández', isPresent: true),
-      ];
+  Future<Student?> getStudentById(String id, {String? date});
+
+  Future<Student> createStudent(Student student, {String? date});
+
+  Future<AttendanceRecord> updateAttendance(
+    String studentId,
+    bool isPresent, {
+    String? date,
+  });
+
+  Future<List<AttendanceRecord>> updateAllAttendance(
+    bool isPresent, {
+    String? date,
+  });
+
+  Future<List<AttendanceRecord>> getAttendanceHistory({
+    String? studentId,
+    String? date,
+  });
+
+  Future<List<AttendanceAuditEntry>> getAuditHistory({
+    String? studentId,
+    int? attendanceId,
+  });
+
+  Future<List<String>> getAvailableDates();
+  Future<int> countStudents();
+  Future<int> countAttendanceRecords();
+
+  CacheStatusInfo getCacheStatus({DateTime? now});
+  Future<void> clearCacheOnly();
+}
+
+/// Implementación persistente con estrategia Cache-Aside:
+/// - **SQLite** (o IndexedDB en Web) es la fuente única de verdad académica.
+/// - **Hive** almacena caché de estudiantes y estadísticas con TTL configurable.
+/// - Toda operación de escritura invalida y refresca la caché inmediatamente.
+class PersistentStudentRepository implements StudentRepository {
+  final AcademicDatabaseProvider _db;
+  final HiveStorageProvider _hive;
+  final Duration simulatedErrorDelay;
+
+  String _lastDataSource = 'SQLite (fuente principal)';
+
+  PersistentStudentRepository({
+    required AcademicDatabaseProvider databaseProvider,
+    required HiveStorageProvider hiveProvider,
+    this.simulatedErrorDelay = const Duration(milliseconds: 500),
+  })  : _db = databaseProvider,
+        _hive = hiveProvider;
 
   @override
-  Future<List<Student>> getStudents({bool forceError = false}) async {
-    if (simulatedDelay > Duration.zero) {
-      await Future.delayed(simulatedDelay);
-    }
+  String get databaseEngineName => _db.engineName;
 
+  @override
+  String get lastDataSource => _lastDataSource;
+
+  @override
+  Future<List<Student>> getStudents({
+    bool forceRefresh = false,
+    bool forceError = false,
+    String? date,
+  }) async {
     if (forceError) {
+      if (simulatedErrorDelay > Duration.zero) {
+        await Future<void>.delayed(simulatedErrorDelay);
+      }
       throw StateError('No se pudo conectar con el servidor escolar.');
     }
 
-    return getTemporaryChanges();
-  }
+    final targetDate = date ?? DateUtilsHelper.todayKey();
+    final isToday = targetDate == DateUtilsHelper.todayKey();
 
-  @override
-  Student? getStudentById(String id) {
-    final normalizedId = id.trim();
-    for (final student in _students) {
-      if (student.hasId(normalizedId)) {
-        return student;
+    if (!forceRefresh && isToday) {
+      final cached = _hive.readCachedStudents();
+      if (cached != null) {
+        _lastDataSource = 'Caché Hive (válida)';
+        return cached;
       }
     }
-    return null;
-  }
 
-  @override
-  Student updateAttendance(String studentId, bool isPresent) {
-    final student = getStudentById(studentId);
-    if (student == null) {
-      throw ArgumentError(
-        'No se encontró el estudiante con ID "$studentId".',
+    final students = await _db.getStudentsForDate(targetDate);
+    _lastDataSource = '${_db.engineName} (fuente principal)';
+
+    if (isToday) {
+      await _hive.saveAcademicCache(
+        students: students,
+        summary: AttendanceSummary.fromStudents(students),
+        source: _lastDataSource,
       );
     }
 
-    student.updateAttendance(isPresent);
-    _temporaryChanges[student.id] = student.isPresent;
-    return student;
+    return students;
   }
 
   @override
-  List<Student> updateAllAttendance(bool isPresent) {
-    for (final student in _students) {
-      student.updateAttendance(isPresent);
-      _temporaryChanges[student.id] = student.isPresent;
+  Future<Student?> getStudentById(String id, {String? date}) async {
+    final targetDate = date ?? DateUtilsHelper.todayKey();
+    return _db.getStudentByIdForDate(id, targetDate);
+  }
+
+  @override
+  Future<Student> createStudent(Student student, {String? date}) async {
+    final targetDate = date ?? DateUtilsHelper.todayKey();
+    final created = await _db.createStudent(student, date: targetDate);
+    await _hive.invalidateCache();
+    await getStudents(forceRefresh: true, date: targetDate);
+    return created;
+  }
+
+  @override
+  Future<AttendanceRecord> updateAttendance(
+    String studentId,
+    bool isPresent, {
+    String? date,
+  }) async {
+    final targetDate = date ?? DateUtilsHelper.todayKey();
+    final record = await _db.upsertAttendanceWithAudit(
+      studentId: studentId,
+      date: targetDate,
+      newStatus: AttendanceStatus.fromBool(isPresent),
+    );
+    await _hive.invalidateCache();
+    if (targetDate == DateUtilsHelper.todayKey()) {
+      await getStudents(forceRefresh: true, date: targetDate);
     }
-    return List<Student>.unmodifiable(_students);
+    return record;
   }
 
   @override
-  List<Student> getTemporaryChanges() {
-    for (final student in _students) {
-      final savedStatus = _temporaryChanges[student.id];
-      if (savedStatus != null) {
-        student.updateAttendance(savedStatus);
-      }
+  Future<List<AttendanceRecord>> updateAllAttendance(
+    bool isPresent, {
+    String? date,
+  }) async {
+    final targetDate = date ?? DateUtilsHelper.todayKey();
+    final records = await _db.upsertBulkAttendanceWithAudit(
+      date: targetDate,
+      newStatus: AttendanceStatus.fromBool(isPresent),
+    );
+    await _hive.invalidateCache();
+    if (targetDate == DateUtilsHelper.todayKey()) {
+      await getStudents(forceRefresh: true, date: targetDate);
     }
-    return List<Student>.unmodifiable(_students);
+    return records;
   }
 
   @override
-  Map<String, bool> getTemporaryAttendanceSnapshot() {
-    return Map<String, bool>.unmodifiable(_temporaryChanges);
+  Future<List<AttendanceRecord>> getAttendanceHistory({
+    String? studentId,
+    String? date,
+  }) {
+    return _db.getAttendanceHistory(studentId: studentId, date: date);
+  }
+
+  @override
+  Future<List<AttendanceAuditEntry>> getAuditHistory({
+    String? studentId,
+    int? attendanceId,
+  }) {
+    return _db.getAuditHistory(
+      studentId: studentId,
+      attendanceId: attendanceId,
+    );
+  }
+
+  @override
+  Future<List<String>> getAvailableDates() => _db.getAvailableAttendanceDates();
+
+  @override
+  Future<int> countStudents() => _db.countStudents();
+
+  @override
+  Future<int> countAttendanceRecords() => _db.countAttendanceRecords();
+
+  @override
+  CacheStatusInfo getCacheStatus({DateTime? now}) {
+    return CacheStatusInfo(
+      isValid: _hive.isCacheValid(now: now),
+      lastUpdatedAt: _hive.readCacheUpdatedAt(),
+      ttlMinutes: _hive.readCacheTtlMinutes(),
+      lastDataSource: _lastDataSource,
+      databaseEngine: _db.engineName,
+    );
+  }
+
+  @override
+  Future<void> clearCacheOnly() async {
+    await _hive.invalidateCache();
+    _lastDataSource = 'Caché limpiada (pendiente de carga desde SQLite)';
   }
 }

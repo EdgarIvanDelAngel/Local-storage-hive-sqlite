@@ -1,7 +1,12 @@
+import '../core/date_utils_helper.dart';
+import '../models/attendance_record.dart';
 import '../models/attendance_summary.dart';
 import '../models/student.dart';
 import '../models/teacher_session.dart';
+import '../models/user_profile.dart';
 import '../repositories/student_repository.dart';
+import '../repositories/user_repository.dart';
+import 'attendance_event_bus.dart';
 
 /// Excepción centralizada para errores de operaciones de la capa de servicios.
 class AttendanceServiceException implements Exception {
@@ -17,43 +22,71 @@ class AttendanceServiceException implements Exception {
   String toString() => message;
 }
 
-/// Capa de servicio que coordina las operaciones de estudiantes,
-/// registro de asistencia individual y grupal, filtrado, sesión simulada
-/// y comunicación con repositorios.
+/// Capa de servicio principal: coordina SQLite, Hive (sesión/caché/preferencias),
+/// autenticación local PBKDF2 y emisión de eventos por Streams.
 class AttendanceService {
-  final StudentRepository _repository;
+  final StudentRepository _studentRepository;
+  final UserRepository _userRepository;
+  final AttendanceEventBus _eventBus;
   final Duration loginDelay;
+
   TeacherSession? _currentSession;
 
   AttendanceService({
     required StudentRepository repository,
-    this.loginDelay = const Duration(seconds: 1),
-  }) : _repository = repository;
+    required UserRepository userRepository,
+    required AttendanceEventBus eventBus,
+    this.loginDelay = const Duration(milliseconds: 350),
+  })  : _studentRepository = repository,
+        _userRepository = userRepository,
+        _eventBus = eventBus {
+    _currentSession = _userRepository.readPersistedSession();
+  }
 
-  /// Sesión activa del docente, si existe.
+  AttendanceEventBus get eventBus => _eventBus;
   TeacherSession? get currentSession => _currentSession;
-
-  /// Indica si existe una sesión simulada válida y activa.
   bool get isAuthenticated =>
       _currentSession != null && _currentSession!.isAuthenticated;
 
-  /// Coordina el inicio de sesión simulado validando las reglas en el modelo de dominio.
+  /// Recupera la sesión persistida en Hive al iniciar la aplicación.
+  TeacherSession? restoreSession() {
+    _currentSession = _userRepository.readPersistedSession();
+    return _currentSession;
+  }
+
+  Future<List<UserProfile>> getDemoUsers() => _userRepository.getDemoUsers();
+
+  /// Valida credenciales contra el hash PBKDF2 en SQLite y persiste la sesión en Hive.
   Future<TeacherSession> signIn({
     required String email,
     required String password,
   }) async {
     try {
-      final session = TeacherSession.authenticate(
+      // Valida formato básico mediante el modelo de dominio
+      TeacherSession.authenticate(email: email, password: password);
+
+      if (loginDelay > Duration.zero) {
+        await Future<void>.delayed(loginDelay);
+      }
+
+      final user = await _userRepository.authenticate(
         email: email,
         password: password,
       );
-
-      if (loginDelay > Duration.zero) {
-        await Future.delayed(loginDelay);
+      if (user == null) {
+        throw const AttendanceServiceException(
+          title: 'Credenciales incorrectas',
+          message:
+              'El correo o la contraseña no coinciden con los usuarios registrados.',
+        );
       }
 
+      final session = TeacherSession.fromUserProfile(user);
+      await _userRepository.saveSession(session);
       _currentSession = session;
       return session;
+    } on AttendanceServiceException {
+      rethrow;
     } on FormatException catch (error) {
       throw AttendanceServiceException(
         title: 'Datos de acceso inválidos',
@@ -67,27 +100,60 @@ class AttendanceService {
     }
   }
 
-  /// Cierra la sesión simulada actual y limpia el estado de autenticación.
-  void signOut() {
+  /// Cierra la sesión activa conservando estudiantes, historial y preferencias generales.
+  Future<void> signOut() async {
+    await _userRepository.clearSession();
     _currentSession = null;
   }
 
-  /// Obtiene la lista de estudiantes conservando los cambios guardados temporalmente.
-  List<Student> getCachedStudents() {
-    try {
-      return _repository.getTemporaryChanges();
-    } catch (_) {
-      throw const AttendanceServiceException(
-        title: 'Ocurrió un error al cargar la lista',
-        message: 'No se pudo recuperar el estado temporal de asistencia.',
-      );
-    }
+  /// Obtiene el perfil completo del usuario actual desde SQLite/caché.
+  Future<UserProfile?> getCurrentUserProfile() async {
+    final session = _currentSession;
+    if (session == null) return null;
+    return _userRepository.getUserById(session.userId);
   }
 
-  /// Consulta y sincroniza los estudiantes desde el repositorio.
-  Future<List<Student>> fetchStudents({bool forceError = false}) async {
+  /// Actualiza el nombre editable del perfil y lo persiste en SQLite + Hive.
+  Future<UserProfile> updateProfileName(String newName) async {
+    final session = _currentSession;
+    if (session == null) {
+      throw const AttendanceServiceException(
+        title: 'Sesión requerida',
+        message: 'Inicia sesión para actualizar tu perfil.',
+      );
+    }
+    final trimmed = newName.trim();
+    if (trimmed.length < 3) {
+      throw const AttendanceServiceException(
+        title: 'Nombre inválido',
+        message: 'El nombre debe tener al menos 3 caracteres.',
+      );
+    }
+
+    final updated = await _userRepository.updateDisplayName(
+      session.userId,
+      trimmed,
+    );
+    _currentSession = _userRepository.readPersistedSession() ??
+        session.copyWith(teacherName: updated.name);
+    return updated;
+  }
+
+  // --- Operaciones de Estudiantes y Asistencia ---
+
+  Future<List<Student>> fetchStudents({
+    bool forceRefresh = false,
+    bool forceError = false,
+    String? date,
+  }) async {
     try {
-      return await _repository.getStudents(forceError: forceError);
+      final students = await _studentRepository.getStudents(
+        forceRefresh: forceRefresh,
+        forceError: forceError,
+        date: date,
+      );
+      _eventBus.emitStudentsUpdate(students);
+      return students;
     } on StateError catch (error) {
       throw AttendanceServiceException(
         title: 'Ocurrió un error al cargar la lista',
@@ -96,14 +162,48 @@ class AttendanceService {
     } catch (_) {
       throw const AttendanceServiceException(
         title: 'Ocurrió un error al cargar la lista',
-        message: 'No se pudo conectar con el servidor escolar.',
+        message: 'No se pudo consultar el almacenamiento académico.',
       );
     }
   }
 
-  /// Consulta el detalle de un estudiante por su identificador.
-  Student getStudentDetail(String studentId) {
-    final student = _repository.getStudentById(studentId);
+  Future<Student> createStudent({
+    required String name,
+    required String enrollmentCode,
+    required String group,
+    bool isPresent = false,
+  }) async {
+    try {
+      final existing = await _studentRepository.getStudents(forceRefresh: true);
+      final nextId = '${existing.length + 1}';
+      final student = Student(
+        id: nextId,
+        name: name,
+        enrollmentCode: enrollmentCode,
+        group: group,
+        isPresent: isPresent,
+      );
+      final created = await _studentRepository.createStudent(student);
+      final refreshed =
+          await _studentRepository.getStudents(forceRefresh: false);
+      _eventBus.emitStudentsUpdate(refreshed);
+      return created;
+    } on ArgumentError catch (error) {
+      throw AttendanceServiceException(
+        title: 'Datos de estudiante inválidos',
+        message: error.message?.toString() ?? 'Verifica los datos ingresados.',
+      );
+    } catch (error) {
+      throw AttendanceServiceException(
+        title: 'Error al registrar estudiante',
+        message: 'No se pudo guardar el estudiante: $error',
+      );
+    }
+  }
+
+  Future<Student> getStudentDetail(String studentId, {String? date}) async {
+    final student =
+        await _studentRepository.getStudentById(studentId, date: date);
     if (student == null) {
       throw AttendanceServiceException(
         title: 'Estudiante no encontrado',
@@ -113,13 +213,34 @@ class AttendanceService {
     return student;
   }
 
-  /// Coordina la actualización del estado de asistencia de un estudiante.
-  Student registerAttendance({
+  Future<AttendanceRecord> registerAttendance({
     required String studentId,
     required bool isPresent,
-  }) {
+    String? date,
+  }) async {
     try {
-      return _repository.updateAttendance(studentId, isPresent);
+      final targetDate = date ?? DateUtilsHelper.todayKey();
+      final record = await _studentRepository.updateAttendance(
+        studentId,
+        isPresent,
+        date: targetDate,
+      );
+      final refreshed = await _studentRepository.getStudents(
+        forceRefresh: false,
+        date: targetDate,
+      );
+      _eventBus.emitAttendanceChange(
+        AttendanceChangeEvent(
+          studentId: record.studentId,
+          studentName: record.studentName,
+          date: record.date,
+          isPresent: record.isPresent,
+          isBulk: false,
+          timestamp: record.updatedAt,
+        ),
+      );
+      _eventBus.emitStudentsUpdate(refreshed);
+      return record;
     } on ArgumentError catch (error) {
       throw AttendanceServiceException(
         title: 'Error al registrar asistencia',
@@ -129,25 +250,49 @@ class AttendanceService {
     } catch (_) {
       throw const AttendanceServiceException(
         title: 'Error al registrar asistencia',
-        message: 'No se pudo guardar temporalmente el cambio de asistencia.',
+        message: 'No se pudo guardar el cambio de asistencia en SQLite.',
       );
     }
   }
 
-  /// Alterna el estado de asistencia de un estudiante y persiste el cambio temporal.
-  Student toggleStudentAttendance(String studentId) {
-    final student = getStudentDetail(studentId);
-    final nextStatus = !student.isPresent;
+  Future<AttendanceRecord> toggleStudentAttendance(
+    String studentId, {
+    String? date,
+  }) async {
+    final student = await getStudentDetail(studentId, date: date);
     return registerAttendance(
       studentId: student.id,
-      isPresent: nextStatus,
+      isPresent: !student.isPresent,
+      date: date,
     );
   }
 
-  /// Registra grupalmente la asistencia de todos los estudiantes (presentes o ausentes).
-  List<Student> registerBulkAttendance({required bool isPresent}) {
+  Future<List<AttendanceRecord>> registerBulkAttendance({
+    required bool isPresent,
+    String? date,
+  }) async {
     try {
-      return _repository.updateAllAttendance(isPresent);
+      final targetDate = date ?? DateUtilsHelper.todayKey();
+      final records = await _studentRepository.updateAllAttendance(
+        isPresent,
+        date: targetDate,
+      );
+      final refreshed = await _studentRepository.getStudents(
+        forceRefresh: false,
+        date: targetDate,
+      );
+      _eventBus.emitAttendanceChange(
+        AttendanceChangeEvent(
+          studentId: null,
+          studentName: 'Grupo completo',
+          date: targetDate,
+          isPresent: isPresent,
+          isBulk: true,
+          timestamp: DateTime.now(),
+        ),
+      );
+      _eventBus.emitStudentsUpdate(refreshed);
+      return records;
     } catch (_) {
       throw const AttendanceServiceException(
         title: 'Error en registro grupal',
@@ -156,12 +301,11 @@ class AttendanceService {
     }
   }
 
-  /// Filtra y busca estudiantes sin alterar los datos originales del repositorio.
-  List<Student> filterStudents({
+  List<Student> filterStudents(
+    List<Student> source, {
     String query = '',
     AttendanceFilter filter = AttendanceFilter.all,
   }) {
-    final source = getCachedStudents();
     return source
         .where(
           (student) =>
@@ -170,9 +314,53 @@ class AttendanceService {
         .toList(growable: false);
   }
 
-  /// Calcula el resumen estadístico de asistencia a partir de los datos reales del repositorio.
-  AttendanceSummary getAttendanceSummary() {
-    final students = getCachedStudents();
+  AttendanceSummary calculateSummary(List<Student> students) {
     return AttendanceSummary.fromStudents(students);
   }
+
+  // --- Historial, Auditoría y Caché ---
+
+  Future<List<AttendanceRecord>> getAttendanceHistory({
+    String? studentId,
+    String? date,
+  }) {
+    return _studentRepository.getAttendanceHistory(
+      studentId: studentId,
+      date: date,
+    );
+  }
+
+  Future<List<AttendanceAuditEntry>> getAuditHistory({
+    String? studentId,
+    int? attendanceId,
+  }) {
+    return _studentRepository.getAuditHistory(
+      studentId: studentId,
+      attendanceId: attendanceId,
+    );
+  }
+
+  Future<List<String>> getAvailableDates() =>
+      _studentRepository.getAvailableDates();
+
+  Future<int> countStudents() => _studentRepository.countStudents();
+
+  Future<int> countAttendanceRecords() =>
+      _studentRepository.countAttendanceRecords();
+
+  CacheStatusInfo getCacheStatus({DateTime? now}) =>
+      _studentRepository.getCacheStatus(now: now);
+
+  Future<void> clearCacheOnly() => _studentRepository.clearCacheOnly();
+
+  // --- Preferencias persistentes ---
+
+  int getCacheTtlMinutes() => _userRepository.getCacheTtlMinutes();
+  Future<void> setCacheTtlMinutes(int minutes) =>
+      _userRepository.setCacheTtlMinutes(minutes);
+
+  AttendanceFilter getLastAttendanceFilter() =>
+      _userRepository.getLastAttendanceFilter();
+  Future<void> setLastAttendanceFilter(AttendanceFilter filter) =>
+      _userRepository.setLastAttendanceFilter(filter);
 }

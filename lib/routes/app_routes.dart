@@ -1,17 +1,25 @@
 import 'package:get/get.dart';
 
-import '../bindings/dashboard_binding.dart';
-import '../bindings/login_binding.dart';
-import '../bindings/student_binding.dart';
 import '../middleware/auth_middleware.dart';
-import '../views/attendance_screen.dart';
-import '../views/dashboard_screen.dart';
-import '../views/login_screen.dart';
-import '../views/profile_screen.dart';
-import '../views/student_detail_screen.dart';
-import '../views/student_list_screen.dart';
+import '../modules/access/access_binding.dart';
+import '../modules/access/access_view.dart';
+import '../modules/app_info/app_info_binding.dart';
+import '../modules/app_info/app_info_view.dart';
+import '../modules/attendance/attendance_binding.dart';
+import '../modules/attendance/attendance_view.dart';
+import '../modules/dashboard/dashboard_binding.dart';
+import '../modules/dashboard/dashboard_view.dart';
+import '../modules/history/history_binding.dart';
+import '../modules/history/history_view.dart';
+import '../modules/profile/profile_binding.dart';
+import '../modules/profile/profile_view.dart';
+import '../modules/settings/settings_binding.dart';
+import '../modules/settings/settings_view.dart';
+import '../modules/students/student_detail_view.dart';
+import '../modules/students/students_binding.dart';
+import '../modules/students/students_view.dart';
 
-/// Nombres de rutas constantes y definición centralizada de páginas con GetX.
+/// Rutas centralizadas de la aplicación modular con Bindings y AuthMiddleware.
 class AppRoutes {
   AppRoutes._();
 
@@ -20,44 +28,64 @@ class AppRoutes {
   static const String students = '/students';
   static const String studentDetail = '/student-detail';
   static const String attendance = '/attendance';
+  static const String history = '/history';
   static const String profile = '/profile';
+  static const String settings = '/settings';
+  static const String appInfo = '/app-info';
 
-  /// Lista centralizada de páginas con sus respectivos Bindings y Middleware.
   static List<GetPage<dynamic>> get pages => <GetPage<dynamic>>[
         GetPage<dynamic>(
           name: login,
-          page: () => const LoginScreen(),
-          binding: LoginBinding(),
+          page: () => const AccessView(),
+          binding: AccessBinding(),
           middlewares: <GetMiddleware>[AuthMiddleware()],
         ),
         GetPage<dynamic>(
           name: dashboard,
-          page: () => const DashboardScreen(),
+          page: () => const DashboardView(),
           binding: DashboardBinding(),
           middlewares: <GetMiddleware>[AuthMiddleware()],
         ),
         GetPage<dynamic>(
           name: students,
-          page: () => const StudentListScreen(),
-          binding: StudentBinding(),
+          page: () => const StudentsView(),
+          binding: StudentsBinding(),
           middlewares: <GetMiddleware>[AuthMiddleware()],
         ),
         GetPage<dynamic>(
           name: studentDetail,
-          page: () => const StudentDetailScreen(),
-          binding: StudentBinding(),
+          page: () => const StudentDetailView(),
+          binding: StudentsBinding(),
           middlewares: <GetMiddleware>[AuthMiddleware()],
         ),
         GetPage<dynamic>(
           name: attendance,
-          page: () => const AttendanceScreen(),
-          binding: StudentBinding(),
+          page: () => const AttendanceView(),
+          binding: AttendanceBinding(),
+          middlewares: <GetMiddleware>[AuthMiddleware()],
+        ),
+        GetPage<dynamic>(
+          name: history,
+          page: () => const HistoryView(),
+          binding: HistoryBinding(),
           middlewares: <GetMiddleware>[AuthMiddleware()],
         ),
         GetPage<dynamic>(
           name: profile,
-          page: () => const ProfileScreen(),
-          binding: DashboardBinding(),
+          page: () => const ProfileView(),
+          binding: ProfileBinding(),
+          middlewares: <GetMiddleware>[AuthMiddleware()],
+        ),
+        GetPage<dynamic>(
+          name: settings,
+          page: () => const SettingsView(),
+          binding: SettingsBinding(),
+          middlewares: <GetMiddleware>[AuthMiddleware()],
+        ),
+        GetPage<dynamic>(
+          name: appInfo,
+          page: () => const AppInfoView(),
+          binding: AppInfoBinding(),
           middlewares: <GetMiddleware>[AuthMiddleware()],
         ),
       ];

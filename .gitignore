@@ -46,3 +46,38 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Secrets, credentials and signing material
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+key.properties
+google-services.json
+GoogleService-Info.plist
+
+# Local config & IDE
+local.properties
+.vscode/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Build outputs, binaries and local databases
+/build/
+*.apk
+*.aab
+*.ipa
+*.exe
+*.hive
+*.lock.hive
+*.db
+*.db-journal
+*.sqlite
+control_asistencia_hive/
+/android/.gradle/
+/android/build/
+hs_err_pid*.log
+replay_pid*.log
