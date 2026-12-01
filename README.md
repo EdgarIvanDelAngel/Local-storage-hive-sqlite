@@ -1,13 +1,86 @@
 # Control de Asistencia — Streams, Observables, Módulos y Almacenamiento Local
 
-Sistema académico Flutter completo, modular, reactivo y persistente para la gestión de asistencia escolar.
+Aplicación Flutter para gestionar estudiantes y asistencias, con arquitectura modular, estado reactivo mediante GetX, eventos con Streams y persistencia local.
 
-Ubicación del proyecto:
-`Desarrollo Movil/Desarrollo Movil Tareas/Streams_Observables_Modulos_Almacenamiento_Local`
+## Características
+
+- Inicio de sesión local con roles de demostración.
+- Gestión y búsqueda de estudiantes.
+- Registro individual y grupal de asistencia.
+- Historial, auditoría y exportación CSV.
+- Ocho módulos funcionales: acceso, panel, estudiantes, asistencia, historial, perfil, configuración e información de la aplicación.
+- Observables de GetX y eventos en tiempo real mediante Streams.
+- Persistencia local mediante SQLite en plataformas compatibles y Hive/IndexedDB en Web.
+- Caché con expiración configurable y recuperación de datos.
+- Preferencias persistentes y perfil editable.
+
+## Requisitos
+
+- Flutter SDK estable.
+- Dart incluido con Flutter.
+- Android Studio o navegador Chrome para ejecutar la aplicación.
+
+## Instalación
+
+```bash
+flutter pub get
+```
+
+## Ejecución Web
+
+Ejecuta siempre con el puerto fijo `8080` para conservar el mismo origen del navegador y acceder al mismo almacenamiento IndexedDB:
+
+```bash
+flutter run -d chrome --web-port=8080
+```
+
+Abre `http://localhost:8080`.
+
+## Ejecución Android
+
+```bash
+flutter devices
+flutter run
+```
+
+Para generar un APK de depuración:
+
+```bash
+flutter build apk --debug
+```
+
+El archivo se genera en `build/app/outputs/flutter-apk/app-debug.apk`.
+
+## Usuarios de demostración
+
+| Rol | Correo | Contraseña |
+|---|---|---|
+| Docente | `profesor@colegio.com` | `123456` |
+| Coordinador | `coordinador@colegio.com` | `admin123` |
+
+## Validaciones realizadas
+
+- `dart format --output=none --set-exit-if-changed lib test`
+- `flutter analyze` — sin problemas reportados.
+- `flutter test` — 7 pruebas aprobadas.
+- `flutter build web` — compilación correcta.
+- `flutter build apk --debug` — compilación correcta.
+
+La compilación nativa de Windows requiere Visual Studio con la carga de trabajo **Desktop development with C++**.
+
+## Nota sobre persistencia Web
+
+Hive utiliza IndexedDB en el navegador. Por ello, utiliza siempre el mismo origen (protocolo, host y puerto). Para desarrollo, conserva `http://localhost:8080`; abrir la aplicación con otro puerto crea un almacenamiento independiente.
+
+## Tecnologías
+
+Flutter, Dart, GetX, Hive, SQLite, IndexedDB, Streams, Rx y `package_info_plus`.
 
 ---
 
-## 1. Arquitectura Modular
+## Documentación técnica
+
+### Arquitectura modular
 
 La aplicación evolucionó desde `Binding, Middleware y Routes` hacia una arquitectura por **8 módulos funcionales** apoyados en capas compartidas (`core/`, `models/`, `data/providers/`, `repositories/`, `services/`, `middleware/`, `routes/`):
 
@@ -34,7 +107,7 @@ lib/
 
 ---
 
-## 2. Observables vs. Streams (Diferencia y Uso)
+### Observables vs. Streams
 
 | Mecanismo | Implementación en el proyecto | Cuándo se utiliza |
 | :--- | :--- | :--- |
@@ -43,7 +116,7 @@ lib/
 
 ---
 
-## 3. Almacenamiento Local: SQLite, Hive y Estrategia de Caché
+### Almacenamiento local: SQLite, Hive y caché
 
 ### A. Esquema Relacional SQLite (`control_asistencia.db`, versión `2`, `PRAGMA foreign_keys = ON`)
 
@@ -66,7 +139,7 @@ lib/
 
 ---
 
-## 4. Flujo de Autenticación Local y Usuarios de Demostración
+### Flujo de autenticación local
 
 > Nota: El inicio de sesión es local para fines académicos (sin backend/OAuth). Las contraseñas se derivan con sal aleatoria mediante **PBKDF2-HMAC-SHA256** (`lib/core/password_hasher.dart`) para no almacenar contraseñas en texto plano.
 
@@ -79,22 +152,10 @@ Al cerrar sesión se elimina la sesión activa y el caché temporal de usuario, 
 
 ---
 
-## 5. Exportación CSV
+### Exportación CSV
 
 Disponible en el módulo **Historial y Auditoría** (`lib/services/csv_export_service.dart`):
 - Columnas: `Nombre del estudiante,Matrícula,Fecha,Estado,Última modificación`.
 - En Android/Windows guarda el archivo `asistencia_YYYY-MM-DD.csv` en documentos del dispositivo y copia el contenido al portapapeles; en Chrome/Web copia al portapapeles y muestra vista previa seleccionable.
 
 ---
-
-## 6. Instalación, Ejecución y Pruebas
-
-```bash
-cd "Desarrollo Movil/Desarrollo Movil Tareas/Streams_Observables_Modulos_Almacenamiento_Local"
-flutter pub get
-dart format --output=none --set-exit-if-changed lib test
-flutter analyze
-flutter test
-flutter run -d chrome     # Web (Chrome)
-flutter run -d android    # Android (dispositivo o emulador)
-```
